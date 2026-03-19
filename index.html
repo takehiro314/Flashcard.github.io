@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>Flashcards Pro - Persistent Edition</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { margin: 0; font-family: "Helvetica Neue", Arial, sans-serif; background-color: #f8f9fa; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+        #setup-screen { padding: 40px; text-align: center; }
+        #main-screen { display: none; flex-direction: column; height: 100%; position: relative; }
+        #info-bar { height: 45px; padding: 0 15px; display: flex; align-items: center; justify-content: space-between; background: #343a40; color: white; font-size: 0.85rem; }
+        #question-area { height: 60%; display: flex; align-items: center; justify-content: center; background: white; font-size: 2.8rem; font-weight: bold; text-align: center; padding: 20px; word-break: break-all; }
+        #answer-area { height: 40%; background: #dee2e6; display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative; }
+        input[type="text"] { width: 80%; max-width: 600px; padding: 15px; font-size: 1.8rem; border-radius: 10px; border: 2px solid #adb5bd; outline: none; }
+        #feedback { margin-bottom: 10px; font-size: 1.4rem; font-weight: bold; min-height: 1.5em; }
+        .correct-text { color: #28a745; }
+        .wrong-text { color: #dc3545; }
+        #manual-msg { margin-top: 15px; padding: 10px; background: #fff3cd; border-radius: 5px; display: none; color: #856404; font-weight: bold; }
+        kbd { background: #eee; border-radius: 3px; padding: 2px 6px; border: 1px solid #ccc; color: #333; }
+        
+        /* ボタン類 */
+        .btn { cursor: pointer; border: none; border-radius: 4px; padding: 6px 12px; font-weight: bold; transition: 0.2s; }
+        .btn-blue { background: #007bff; color: white; }
+        .btn-red { background: #dc3545; color: white; }
+        .btn-green { background: #28a745; color: white; }
+        .btn-gray { background: #6c757d; color: white; }
+
+        /* リザルト画面 */
+        #result-overlay { display: none; position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); z-index: 100; padding: 20px; box-sizing: border-box; }
+        .result-container { max-width: 900px; height: 95%; margin: 0 auto; background: white; padding: 25px; border-radius: 15px; display: flex; flex-direction: column; }
+        .result-scroll-area { overflow-y: auto; flex-grow: 1; margin-top: 15px; }
+        .ranking-table { width: 100%; border-collapse: collapse; }
+        .ranking-table th { position: sticky; top: 0; background: #fff; border-bottom: 2px solid #333; padding: 10px; text-align: left; }
+        .ranking-table td { border-bottom: 1px solid #eee; padding: 10px; }
+    </style>
+</head>
+<body>
+
+<div id="setup-screen">
+    <h1>Flashcards Pro</h1>
+    <div style="background: white; display: inline-block; padding: 30px; border-radius: 15px; box-shadow: 0 4px 10px rgba(0,0,0,0.1);">
+        <input type="file" id="csv-inputs" accept=".csv" multiple><br><br>
+        <label>ループ倍率: <input type="number" id="loop-scale" value="1.0" step="0.1" style="width:60px"></label><br><br>
+        <button id="start-btn" class="btn btn-green" style="padding: 12px 40px; font-size: 1.2rem;">学習を開始</button>
+        <div style="margin-top: 20px;">
+            <button id="clear-cache-btn" class="btn btn-gray" style="font-size: 0.7rem;">保存された進捗をすべて削除</button>
+        </div>
+    </div>
+</div>
+
+<div id="main-screen">
+    <div id="info-bar">
+        <div id="meta-display">No: - / 試行: -</div>
+        <div style="display: flex; gap: 10px;">
+            <button id="btn-show-result" class="btn btn-blue">リザルト</button>
+            <button id="btn-save-exit" class="btn btn-red">保存して中断</button>
+        </div>
+    </div>
+    <div id="question-area"></div>
+    <div id="answer-area">
+        <div id="feedback"></div>
+        <input type="text" id="answer-input" autocomplete="off" placeholder="答えを入力...">
+        <div id="manual-msg">正答なら <kbd>Y</kbd> / 誤答なら <kbd>N</kbd></div>
+    </div>
+
+    <div id="result-overlay">
+        <div class="result-container">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <h2 style="margin: 0;">学習分析リザルト</h2>
+                <button id="close-result" class="btn btn-gray">閉じる</button>
+            </div>
+            <div class="result-scroll-area">
+                <canvas id="correctChart" style="max-height: 200px;"></canvas>
+                <table class="ranking-table">
+                    <thead><tr><th>順位</th><th>問題</th><th>正解</th><th>誤答数</th></tr></thead>
+                    <tbody id="ranking-body"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+    let masterData = []; 
+    let masterQueue = []; 
+    let loopScale = 1.0;
+    let currentCard = null;
+    let state = 'INPUT';
+    let chartInstance = null;
+    let currentFileName = "";
+
+    const aInput = document.getElementById('answer-input');
+    const feedback = document.getElementById('feedback');
+    const manualMsg = document.getElementById('manual-msg');
+
+    // --- 保存・復元ロジック ---
+    function saveProgress() {
+        const saveData = {
+            masterData: masterData,
+            masterQueue: masterQueue,
+            currentCard: currentCard,
+            loopScale: loopScale
+        };
+        localStorage.setItem('flashcard_save_' + currentFileName, JSON.stringify(saveData));
+        alert("現在の進捗を保存しました。");
+    }
+
+    function loadProgress(fileName) {
+        const saved = localStorage.getItem('flashcard_save_' + fileName);
+        return saved ? JSON.parse(saved) : null;
+    }
+
+    // --- メインロジック ---
+    async function initFromFiles() {
+        const files = document.getElementById('csv-inputs').files;
+        if (files.length === 0) return alert("ファイルを選択してください");
+        
+        currentFileName = Array.from(files).map(f => f.name).join('_');
+        const saved = loadProgress(currentFileName);
+        
+        if (saved && confirm("前回の保存データが見つかりました。続きから再開しますか？")) {
+            masterData = saved.masterData;
+            masterQueue = saved.masterQueue;
+            currentCard = saved.currentCard;
+            loopScale = saved.loopScale;
+            startSession(true);
+        } else {
+            let allData = [];
+            for (let file of files) {
+                const text = await file.text();
+                text.split(/\r?\n/).forEach((line, idx) => {
+                    const parts = line.split(',');
+                    if (parts.length >= 2) {
+                        allData.push({ 
+                            id: idx + 1, q: parts[0].trim(), a: parts[1].trim(), 
+                            trial: 0, wrongCount: 0, isExposed: false, correctCount: 0 
+                        });
+                    }
+                });
+            }
+            masterData = allData;
+            masterQueue = [...allData].sort(() => Math.random() - 0.5);
+            loopScale = parseFloat(document.getElementById('loop-scale').value);
+            startSession(false);
+        }
+    }
+
+    function startSession(isResume) {
+        document.getElementById('setup-screen').style.display = 'none';
+        document.getElementById('main-screen').style.display = 'flex';
+        if (isResume && currentCard) {
+            // 再開時は保存されていたカードをそのまま出す
+            renderCard();
+        } else {
+            showNext();
+        }
+    }
+
+    function renderCard() {
+        state = 'INPUT';
+        document.getElementById('question-area').innerText = currentCard.q;
+        document.getElementById('meta-display').innerText = `No: ${currentCard.id} / 試行: ${currentCard.trial}`;
+        aInput.value = ""; aInput.disabled = false;
+        feedback.innerText = ""; manualMsg.style.display = 'none';
+        aInput.focus();
+    }
+
+    function showNext() {
+        if (masterQueue.length === 0) {
+            document.getElementById('question-area').innerText = "完了！全問題を解き終えました。";
+            return;
+        }
+        currentCard = masterQueue.shift();
+        currentCard.trial++;
+        currentCard.isExposed = true; 
+        renderCard();
+    }
+
+    function normalize(str) {
+        return str.trim().replace(/[！-～]/g, s => String.fromCharCode(s.charCodeAt(0) - 0xfee0))
+                  .replace(/[\s　]/g, '').replace(/[（）]/g, s => s === '（' ? '(' : ')')
+                  .toLowerCase();
+    }
+
+    function isCorrect(u, c) {
+        const user = normalize(u);
+        const corrects = c.split('、').map(normalize);
+        const users = user.split('、');
+        if (corrects.length !== users.length) return user === corrects[0]; 
+        return users.every(p => corrects.includes(p));
+    }
+
+    function handleCorrect() {
+        feedback.innerText = "正解！"; feedback.className = "correct-text";
+        state = 'WAIT_NEXT';
+        currentCard.correctCount++;
+        if (currentCard.trial === 1) {
+            const pos = Math.max(1, Math.floor(200 * loopScale));
+            masterQueue.splice(pos, 0, JSON.parse(JSON.stringify(currentCard)));
+        }
+    }
+
+    function handleWrong() {
+        feedback.innerHTML = `誤答！ 正答: <b style="color:#333">${currentCard.a}</b>`;
+        feedback.className = "wrong-text";
+        state = 'CONFIRM_WRONG';
+        currentCard.wrongCount++;
+        aInput.disabled = true; manualMsg.style.display = 'block';
+    }
+
+    // --- イベントリスナー ---
+    window.addEventListener('keydown', (e) => {
+        if (document.getElementById('result-overlay').style.display === 'block') return;
+        const key = e.key.toLowerCase();
+        if (state === 'INPUT' && e.key === 'Enter') {
+            if (isCorrect(aInput.value, currentCard.a)) handleCorrect(); else handleWrong();
+        } else if (state === 'WAIT_NEXT' && e.key === 'Enter') {
+            showNext();
+        } else if (state === 'CONFIRM_WRONG') {
+            if (key === 'y' || key === 'ｙ') { handleCorrect(); manualMsg.style.display = 'none'; }
+            else if (key === 'n' || key === 'ｎ') {
+                const intervals = [20, 50, 100, 200];
+                const dist = Math.max(1, Math.floor(intervals[Math.min(currentCard.trial - 1, 3)] * loopScale));
+                masterQueue.splice(dist, 0, JSON.parse(JSON.stringify(currentCard)));
+                state = 'WAIT_NEXT';
+                feedback.innerText = `${dist}問後に再出題します (Enterで次へ)`;
+                manualMsg.style.display = 'none';
+            }
+        }
+    });
+
+    document.getElementById('start-btn').onclick = initFromFiles;
+    
+    document.getElementById('btn-save-exit').onclick = () => {
+        saveProgress();
+        location.reload(); // 画面をリロードして最初に戻る
+    };
+
+    document.getElementById('clear-cache-btn').onclick = () => {
+        if (confirm("すべての学習保存データを削除しますか？")) {
+            localStorage.clear();
+            alert("削除しました。");
+        }
+    };
+
+    document.getElementById('btn-show-result').onclick = () => {
+        const exposed = masterData.filter(d => d.isExposed);
+        const totalCorrect = exposed.filter(d => d.correctCount > 0).length;
+        const sorted = masterData.filter(d => d.wrongCount > 0).sort((a, b) => b.wrongCount - a.wrongCount || a.id - b.id);
+        const tbody = document.getElementById('ranking-body');
+        tbody.innerHTML = sorted.map((d, i) => `<tr><td>${i+1}</td><td>${d.q}</td><td>${d.a}</td><td>${d.wrongCount}回</td></tr>`).join('');
+        
+        document.getElementById('result-overlay').style.display = 'block';
+        const ctx = document.getElementById('correctChart').getContext('2d');
+        if (chartInstance) chartInstance.destroy();
+        chartInstance = new Chart(ctx, {
+            type: 'pie',
+            data: { labels: ['正解済み', '未正解'], datasets: [{ data: [totalCorrect, exposed.length - totalCorrect], backgroundColor: ['#28a745', '#dc3545'] }] },
+            options: { responsive: true, maintainAspectRatio: false }
+        });
+    };
+
+    document.getElementById('close-result').onclick = () => document.getElementById('result-overlay').style.display = 'none';
+</script>
+
+</body>
+</html>
